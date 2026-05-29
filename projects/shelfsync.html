@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShelfSync — one source of truth for a balkanized book wishlist</title>
+<meta name="description" content="How I built ShelfSync: a one-way mirror that keeps my Goodreads to-read shelf in sync with my Bookshop and ThriftBooks wishlists — and how I taught it to stop sending me blank reports.">
+<style>
+  :root{
+    --bg:#0b0e14; --surface:#131720; --surface-2:#171c28; --border:#232a39;
+    --text:#c9d3e0; --muted:#7d8aa0; --heading:#eaf0f8;
+    --amber:#f5b54a; --teal:#5cc8d8; --green:#56d98a; --red:#f4796b;
+    --blurple:#5865f2; --shadow:0 10px 30px rgba(0,0,0,.35);
+    --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--bg); color:var(--text); font-family:var(--sans);
+    line-height:1.65; font-size:17px; -webkit-font-smoothing:antialiased;
+  }
+  body::before{
+    content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
+    background:
+      radial-gradient(900px 500px at 78% -8%, rgba(245,181,74,.10), transparent 60%),
+      radial-gradient(800px 600px at 8% 4%, rgba(92,200,216,.08), transparent 55%);
+  }
+  .wrap{position:relative; z-index:1; max-width:880px; margin:0 auto; padding:0 22px}
+  a{color:var(--teal); text-decoration:none; border-bottom:1px solid rgba(92,200,216,.3)}
+  a:hover{border-bottom-color:var(--teal)}
+  h1,h2,h3{color:var(--heading); line-height:1.2; letter-spacing:-.01em}
+  h2{font-size:1.7rem; margin:3.2rem 0 .4rem}
+  h2 .num{font-family:var(--mono); color:var(--amber); font-size:1rem; margin-right:.55rem; opacity:.9}
+  h3{font-size:1.2rem; margin:2rem 0 .3rem}
+  p{margin:.85rem 0}
+  code{font-family:var(--mono); font-size:.86em; background:var(--surface-2);
+    border:1px solid var(--border); border-radius:5px; padding:.08em .42em; color:#e3c08a}
+  strong{color:var(--heading)}
+  .lede{font-size:1.18rem; color:#aeb9ca}
+  .muted{color:var(--muted)}
+
+  /* hero */
+  header.hero{padding:5.5rem 0 1rem; border-bottom:1px solid var(--border)}
+  .eyebrow{font-family:var(--mono); font-size:.78rem; letter-spacing:.22em;
+    text-transform:uppercase; color:var(--amber); margin:0 0 1rem}
+  header.hero h1{font-size:clamp(2.2rem,6vw,3.4rem); margin:0 0 1rem}
+  header.hero h1 .accent{color:var(--amber)}
+  .byline{font-size:.95rem; color:var(--muted); margin:1.6rem 0 0}
+  .byline a{color:var(--text)}
+  .tags{display:flex; flex-wrap:wrap; gap:.5rem; margin:1.6rem 0 .5rem}
+  .tag{font-family:var(--mono); font-size:.74rem; color:var(--muted);
+    border:1px solid var(--border); background:var(--surface); border-radius:999px; padding:.28rem .7rem}
+
+  /* metrics strip */
+  .metrics{display:grid; grid-template-columns:repeat(6,1fr); gap:1px;
+    background:var(--border); border:1px solid var(--border); border-radius:14px;
+    overflow:hidden; margin:2.2rem 0 .5rem}
+  .metric{background:var(--surface); padding:1.1rem .6rem; text-align:center}
+  .metric .v{font-family:var(--mono); font-size:1.45rem; color:var(--amber); font-weight:600}
+  .metric .k{font-size:.7rem; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; margin-top:.25rem}
+  @media(max-width:680px){.metrics{grid-template-columns:repeat(3,1fr)}}
+
+  /* figures / cards */
+  figure{margin:2.2rem 0; background:var(--surface); border:1px solid var(--border);
+    border-radius:14px; padding:1.4rem; box-shadow:var(--shadow)}
+  figure svg{display:block; width:100%; height:auto}
+  figcaption{font-size:.85rem; color:var(--muted); margin-top:1rem; text-align:center}
+  .callout{border-left:3px solid var(--amber); background:var(--surface);
+    border-radius:0 10px 10px 0; padding:1rem 1.2rem; margin:1.8rem 0; color:#bcc7d8}
+  .callout .h{color:var(--amber); font-family:var(--mono); font-size:.78rem;
+    letter-spacing:.12em; text-transform:uppercase; display:block; margin-bottom:.35rem}
+
+  /* SVG diagram primitives */
+  .node{fill:var(--surface-2); stroke:var(--border); stroke-width:1.5}
+  .node.core{fill:#1a2030; stroke:var(--amber); stroke-width:1.5}
+  .node.store{fill:#141a26; stroke-dasharray:4 3}
+  .nlabel{fill:var(--heading); font:600 14px var(--sans); text-anchor:middle}
+  .nsub{fill:var(--muted); font:11px var(--mono); text-anchor:middle}
+  .edge{stroke:#41506a; stroke-width:1.6; fill:none}
+  .edgelbl{fill:var(--muted); font:10px var(--mono); text-anchor:middle}
+
+  /* timeline */
+  .timeline{list-style:none; margin:2rem 0; padding:0; position:relative}
+  .timeline::before{content:""; position:absolute; left:19px; top:6px; bottom:6px;
+    width:2px; background:linear-gradient(var(--amber),var(--teal))}
+  .timeline li{position:relative; padding:0 0 1.5rem 56px}
+  .timeline .dot{position:absolute; left:9px; top:2px; width:22px; height:22px;
+    border-radius:50%; background:var(--bg); border:2px solid var(--amber);
+    display:flex; align-items:center; justify-content:center; font-family:var(--mono);
+    font-size:.66rem; color:var(--amber)}
+  .timeline .t{font-family:var(--mono); font-size:.74rem; color:var(--teal); letter-spacing:.04em}
+  .timeline .ti{color:var(--heading); font-weight:600; display:block; margin:.1rem 0 .15rem}
+  .timeline .d{font-size:.92rem; color:var(--muted)}
+
+  /* discord mockups */
+  .compare{display:grid; grid-template-columns:1fr 1fr; gap:1.1rem; margin:1.5rem 0}
+  @media(max-width:720px){.compare{grid-template-columns:1fr}}
+  .panel h4{margin:.2rem 0 .7rem; font-family:var(--mono); font-size:.82rem; letter-spacing:.06em}
+  .panel.bad h4{color:var(--red)} .panel.good h4{color:var(--green)}
+  .discord{background:#313338; border:1px solid #232529; border-radius:12px;
+    padding:.5rem .8rem .8rem; font-size:.83rem; color:#dbdee1; line-height:1.5}
+  .msg{display:flex; gap:.6rem; padding:.55rem 0 .15rem}
+  .msg+.msg{border-top:1px solid #3a3c42}
+  .avatar{flex:0 0 36px; height:36px; border-radius:50%;
+    background:linear-gradient(135deg,#f5b54a,#d98a2b); display:flex; align-items:center;
+    justify-content:center; font-size:1rem}
+  .msg .body{min-width:0}
+  .uname{color:#f2f3f5; font-weight:600; font-size:.84rem}
+  .bot{background:var(--blurple); color:#fff; font-size:.58rem; font-weight:700;
+    border-radius:4px; padding:.04rem .26rem; margin-left:.35rem; vertical-align:1px;
+    letter-spacing:.03em}
+  .stamp{color:#949ba4; font-size:.68rem; margin-left:.45rem}
+  .mtitle{font-weight:700; color:#f2f3f5; margin:.15rem 0}
+  .mline{color:#b5bac1}
+  .mline .none{color:#80848e; font-style:italic}
+  .ok{color:#56d98a} .add{color:#f5b54a} .gone{color:#f4796b}
+  .silent{color:#80848e; font-style:italic; padding:.9rem .2rem; display:block}
+  .repeat{font-family:var(--mono); font-size:.7rem; color:var(--red); margin-top:.5rem; opacity:.85}
+
+  /* stack list */
+  .stack{display:grid; grid-template-columns:1fr 1fr; gap:.8rem; margin:1.5rem 0}
+  @media(max-width:600px){.stack{grid-template-columns:1fr}}
+  .stack .item{background:var(--surface); border:1px solid var(--border);
+    border-radius:10px; padding:.85rem 1rem}
+  .stack .item b{color:var(--heading)} .stack .item span{color:var(--muted); font-size:.88rem}
+  .stack .item code{background:transparent; border:0; padding:0; color:var(--teal)}
+
+  footer{border-top:1px solid var(--border); margin-top:4rem; padding:2.5rem 0 4rem; color:var(--muted); font-size:.92rem}
+  footer .co{background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:1.1rem 1.3rem; margin:0 0 1.5rem}
+  footer .co b{color:var(--amber)}
+  hr{border:0; border-top:1px solid var(--border); margin:2.5rem 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <p class="eyebrow">Project write-up · 2026</p>
+  <h1>ShelfSync: collapsing a <span class="accent">balkanized</span> book wishlist into one source of truth</h1>
+  <p class="lede">I had books scattered across Goodreads, Bookshop, and nowhere on ThriftBooks. I wanted one canonical list — my Goodreads <em>to-read</em> shelf — and everything else to follow it automatically. This is how I built the mirror that does it, and how I taught it to stop emailing me nothing.</p>
+  <div class="tags">
+    <span class="tag">Python 3.12</span>
+    <span class="tag">Browser automation</span>
+    <span class="tag">Web scraping</span>
+    <span class="tag">Entity resolution</span>
+    <span class="tag">Docker + systemd</span>
+    <span class="tag">Idempotent sync</span>
+  </div>
+  <p class="byline">by <a href="https://js-reid.com">js-reid</a> · built in collaboration with <strong>Claude</strong> (Anthropic) as a coding coworker</p>
+</header>
+
+<div class="metrics" aria-label="project metrics">
+  <div class="metric"><div class="v">~2.3k</div><div class="k">lines of Python</div></div>
+  <div class="metric"><div class="v">3</div><div class="k">runtime deps</div></div>
+  <div class="metric"><div class="v">28</div><div class="k">tests</div></div>
+  <div class="metric"><div class="v">2</div><div class="k">sinks</div></div>
+  <div class="metric"><div class="v">275</div><div class="k">works cached</div></div>
+  <div class="metric"><div class="v">33</div><div class="k">titles mirrored</div></div>
+</div>
+<p class="muted" style="font-size:.85rem;margin-top:.4rem">29 commits over seven days. Numbers from the live deployment.</p>
+
+<!-- ───────────────── PROBLEM ───────────────── -->
+<h2><span class="num">01</span>The problem: three wishlists, no truth</h2>
+<p>Like a lot of readers, I'd let my "want to read" list sprawl. Some titles lived on <strong>Goodreads</strong>, where I actually track reading. A different, overlapping set sat on a <strong>Bookshop.org</strong> wishlist, because that's where I buy new from independent stores. And <strong>ThriftBooks</strong> — where I buy used — had nothing at all, even though it's often the cheapest way to get a book I want.</p>
+<p>The result was the worst kind of state-management problem: three partial copies of the same intent, none authoritative, all drifting. I'd add a book in one place and forget it everywhere else. I'd buy something and leave its ghost on two other lists. There was no single answer to the question "what do I want to read?"</p>
+<p>I wanted to <strong>levelize the landscape</strong>: pick one origin of truth — my Goodreads <em>to-read</em> shelf — and have the others <em>mirror</em> it automatically. Add a book on Goodreads, and it appears on Bookshop and ThriftBooks. Finish or abandon one, and it quietly disappears from both. I never touch the downstream lists by hand again.</p>
+
+<div class="callout">
+  <span class="h">The deceptively hard part</span>
+  Mirroring isn't copying. The same book is a different object on every site — different IDs, different ISBNs (hardcover vs. paperback vs. ebook), sometimes a different <em>title</em> string. To know that "the book on Goodreads" and "the listing on ThriftBooks" are the same work, you need a shared notion of identity that none of these services agree on.
+</div>
+
+<!-- ───────────────── SOLUTION OVERVIEW ───────────────── -->
+<h2><span class="num">02</span>The solution: a one-way mirror with a shared identity layer</h2>
+<p>ShelfSync is a small Python service that runs once a day per destination. Each run reads the canonical shelf, reads the destination list, <strong>resolves every book on both sides to a shared identity</strong>, diffs the two sets, and then makes the destination match the source — adding what's missing, removing what's orphaned. Then it reports what it did.</p>
+<p>The design rests on three deliberate choices:</p>
+<ul>
+  <li><strong>Goodreads is read-only and authoritative.</strong> The flow is strictly one-way. Nothing ever writes back to the source, so the worst a bug can do is mangle a downstream wishlist I can rebuild.</li>
+  <li><strong>Identity lives in Open Library, not in ISBNs.</strong> Every book is resolved to an Open Library <em>work key</em> — a stable ID for "the book itself," independent of edition. Matching happens on the work key; ISBNs are only an input to finding it.</li>
+  <li><strong>Every destination is a pluggable "sink."</strong> Bookshop and ThriftBooks implement the same interface. The core knows nothing about either site; adding a third destination is writing one class.</li>
+</ul>
+
+<figure>
+<svg viewBox="0 0 980 400" role="img" aria-label="ShelfSync architecture: Goodreads RSS feeds the core, which resolves books against Open Library, diffs, and drives pluggable sinks and Discord notifications, with ledgers for memory.">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#5b6b88"/>
+    </marker>
+  </defs>
+
+  <!-- edges (drawn first, under nodes) -->
+  <path class="edge" d="M170 200 H270" marker-end="url(#arr)"/>
+  <path class="edge" d="M375 100 V150" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <path class="edge" d="M375 300 V262" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <path class="edge" d="M480 178 C540 165, 545 158, 590 155" marker-end="url(#arr)"/>
+  <path class="edge" d="M480 215 C540 230, 545 240, 590 245" marker-end="url(#arr)"/>
+  <path class="edge" d="M480 240 C535 285, 545 320, 590 333" marker-end="url(#arr)"/>
+  <path class="edge" d="M760 155 H820" marker-end="url(#arr)"/>
+  <path class="edge" d="M760 245 H820" marker-end="url(#arr)"/>
+
+  <text class="edgelbl" x="220" y="192">RSS</text>
+  <text class="edgelbl" x="408" y="128">resolve / cache</text>
+  <text class="edgelbl" x="410" y="288">read · write</text>
+  <text class="edgelbl" x="548" y="300">notify</text>
+
+  <!-- Goodreads -->
+  <rect class="node" x="20" y="160" width="150" height="80" rx="12"/>
+  <text class="nlabel" x="95" y="195">Goodreads</text>
+  <text class="nsub" x="95" y="214">to-read shelf</text>
+
+  <!-- Open Library (store, top) -->
+  <rect class="node store" x="270" y="20" width="210" height="80" rx="12"/>
+  <text class="nlabel" x="375" y="52">Open Library</text>
+  <text class="nsub" x="375" y="72">work-key resolver + disk cache</text>
+
+  <!-- Core -->
+  <rect class="node core" x="270" y="150" width="210" height="112" rx="14"/>
+  <text class="nlabel" x="375" y="190" style="fill:#f5b54a">ShelfSync core</text>
+  <text class="nsub" x="375" y="212">resolve → diff → reconcile</text>
+  <text class="nsub" x="375" y="230">matcher · caps · guards</text>
+
+  <!-- Ledgers (store, bottom) -->
+  <rect class="node store" x="270" y="300" width="210" height="70" rx="12"/>
+  <text class="nlabel" x="375" y="330">Ledgers</text>
+  <text class="nsub" x="375" y="350">added · removed · not-found</text>
+
+  <!-- Sinks -->
+  <rect class="node" x="590" y="120" width="170" height="70" rx="12"/>
+  <text class="nlabel" x="675" y="150">Bookshop sink</text>
+  <text class="nsub" x="675" y="170">search · add · remove</text>
+
+  <rect class="node" x="590" y="210" width="170" height="70" rx="12"/>
+  <text class="nlabel" x="675" y="240">ThriftBooks sink</text>
+  <text class="nsub" x="675" y="260">search · add · remove</text>
+
+  <!-- Discord -->
+  <rect class="node" x="590" y="300" width="170" height="70" rx="12" style="stroke:#5865f2"/>
+  <text class="nlabel" x="675" y="330">Discord</text>
+  <text class="nsub" x="675" y="350">change-only reports</text>
+
+  <!-- external endpoints -->
+  <rect class="node store" x="820" y="120" width="140" height="70" rx="12"/>
+  <text class="nsub" x="890" y="152" style="font-size:12px;fill:#c9d3e0">bookshop.org</text>
+  <text class="nsub" x="890" y="170">(Cloudflare)</text>
+  <rect class="node store" x="820" y="210" width="140" height="70" rx="12"/>
+  <text class="nsub" x="890" y="242" style="font-size:12px;fill:#c9d3e0">thriftbooks.com</text>
+  <text class="nsub" x="890" y="260">(login-gated)</text>
+</svg>
+<figcaption>The whole system on one page. The core never knows which site it's talking to — that's the sink's job — and never trusts an ISBN to decide whether two books are the same.</figcaption>
+</figure>
+
+<!-- ───────────────── A DAY IN THE LIFE ───────────────── -->
+<h2><span class="num">03</span>A day in the life of a sync run</h2>
+<p>Every morning, two systemd timers fire twenty minutes apart — one per destination, staggered so two headed-Chromium runs don't fight over the machine. A single run looks like this:</p>
+
+<ol class="timeline">
+  <li><span class="dot">⏰</span>
+    <span class="t">07:30 LOCAL</span>
+    <span class="ti">Timer fires</span>
+    <span class="d">A <code>systemd</code> timer triggers the sync for one sink. <code>Persistent=true</code> means a missed run (laptop asleep, VPS rebooted) catches up on next boot instead of silently skipping a day.</span>
+  </li>
+  <li><span class="dot">🐳</span>
+    <span class="t">+0s</span>
+    <span class="ti">Container starts</span>
+    <span class="d">A Docker container boots under a virtual X display. The browser loads a <strong>persistent profile</strong> — keeping the hard-won Cloudflare clearance and login session warm between days, so most runs sail straight through.</span>
+  </li>
+  <li><span class="dot">📥</span>
+    <span class="t">read</span>
+    <span class="ti">Read both shelves</span>
+    <span class="d">Goodreads comes from its public RSS feed (no API, no credentials). The destination wishlist is scraped from the live site. Two lists of raw, messy book records.</span>
+  </li>
+  <li><span class="dot">🧬</span>
+    <span class="t">resolve</span>
+    <span class="ti">Resolve to identity</span>
+    <span class="d">Every book on both sides is resolved to an Open Library <strong>work key</strong> — by ISBN if we have one, else by a title+author lookup. Results are cached to disk, so the 275-work catalog mostly answers from memory.</span>
+  </li>
+  <li><span class="dot">↔︎</span>
+    <span class="t">diff</span>
+    <span class="ti">Diff the sets</span>
+    <span class="d">Compare work-key sets: what's on Goodreads but missing downstream (<em>to add</em>), what's downstream but no longer on Goodreads (<em>to remove</em>), and what's already in sync.</span>
+  </li>
+  <li><span class="dot">➕</span>
+    <span class="t">add</span>
+    <span class="ti">Add phase</span>
+    <span class="d">For each missing book, search the destination site, <strong>match</strong> the right listing (the genuinely hard step — see §6), and add up to a per-run cap. Everything added is written to a ledger.</span>
+  </li>
+  <li><span class="dot">➖</span>
+    <span class="t">remove</span>
+    <span class="ti">Remove phase</span>
+    <span class="d">Drop orphaned entries, but only after two guards veto the known false positives. Removes run under a smaller cap because deletion is the destructive direction.</span>
+  </li>
+  <li><span class="dot">🔔</span>
+    <span class="t">notify</span>
+    <span class="ti">Decide whether to speak</span>
+    <span class="d">If the run changed something, hit an error, or found a <em>newly</em>-unavailable book, it posts a Discord report. If nothing happened, it writes the report to disk and <strong>stays silent</strong>. (This is §7 — the part this whole post builds toward.)</span>
+  </li>
+  <li><span class="dot">🔁</span>
+    <span class="t">07:50</span>
+    <span class="ti">Do it again for the next sink</span>
+    <span class="d">Twenty minutes later, the second timer runs the identical pipeline for the other destination, with its own isolated state volume.</span>
+  </li>
+</ol>
+
+<!-- ───────────────── IDENTITY ───────────────── -->
+<h2><span class="num">04</span>Why ISBNs can't be the key</h2>
+<p>The naïve mirror matches books by ISBN. It breaks immediately. The hardcover I shelved on Goodreads, the paperback Bookshop stocks, and the used copy on ThriftBooks are three <em>editions</em> with three different ISBNs of <em>one work</em>. Match on ISBN and the same book looks like three different books — so the mirror endlessly "adds" a copy that's already there in a different binding, and "removes" the one it just added.</p>
+<p>Open Library models this correctly: editions roll up to a <strong>work</strong>, identified by a key like <code>/works/OL12345W</code>. ShelfSync resolves every book to its work key and does all matching there. ISBNs are demoted to mere <em>hints</em> for finding the work; once found, they're irrelevant to whether two records are "the same book."</p>
+<p>This one decision quietly fixes a whole class of bugs — and creates a subtler one. Open Library's resolver isn't perfectly stable: the same title can occasionally resolve to a slightly different work key over time ("work-key drift"). A book the tool added yesterday can look <em>both</em> missing and orphaned today. The fix for that is the ledgers (§8) — the system's memory of what it has already done.</p>
+
+<!-- ───────────────── SCRAPING ───────────────── -->
+<h2><span class="num">05</span>Reading sites that don't want to be read</h2>
+<p>Neither destination offers a usable API for this, so the sinks drive a real browser. Each site fights back differently, and each needed a different answer:</p>
+
+<h3>Bookshop: behind Cloudflare</h3>
+<p>Bookshop sits behind Cloudflare's bot defenses, which detect and block ordinary automated browsers. The sink uses a hardened build of the automation framework that closes the specific fingerprinting leak Cloudflare keys on, paired with a <strong>persistent browser profile</strong> so the clearance cookie survives between runs. Most mornings the run never sees a challenge at all — it reuses yesterday's trust.</p>
+
+<h3>ThriftBooks: reading is open, writing is gated</h3>
+<p>ThriftBooks lets you browse and search freely, but acting on a wishlist requires an authenticated session. The sink keeps that session alive in its own persistent profile and reuses it day to day, isolated from the Bookshop profile so the two destinations never share state or step on each other.</p>
+
+<div class="callout">
+  <span class="h">A note on responsibility</span>
+  This is a personal-scale tool: one user, a couple of dozen books, two requests a day, well within what a human browsing the same sites would do. It keeps secrets out of the container, runs read-only by default, and exists to automate my own account — not to scrape anyone at scale.
+</div>
+
+<!-- ───────────────── MATCHER ───────────────── -->
+<h2><span class="num">06</span>The matcher: the part that earns its tests</h2>
+<p>Resolving Goodreads to a work key is one thing; finding the <em>right listing for that work on a specific store</em> is another. The store search for "Johnson" returns dozens of books by different Johnsons. Picking wrong is worse than picking nothing — it means buying the wrong book — so the matcher is deliberately conservative and is where most of the test suite lives.</p>
+<p>It tokenizes title and author, anchors on the author's surname, and refuses a match on weak signals. Over development it grew a set of explicit guards against real failures I watched it make:</p>
+<ul>
+  <li><strong>Surname collisions</strong> — a <em>different</em> author who happens to share a last name is rejected, not matched.</li>
+  <li><strong>Study guides &amp; summaries</strong> — the "SparkNotes for <em>X</em>" listings that pollute book searches are filtered out.</li>
+  <li><strong>Foreign-language editions &amp; junk slugs</strong> — close-but-wrong results are dropped rather than guessed.</li>
+  <li><strong>Co-authors, translators, initials</strong> — tolerated when they should be (same book, listed differently) and rejected when they shouldn't.</li>
+</ul>
+<div class="callout">
+  <span class="h">A concrete win</span>
+  One pass over the live ThriftBooks search recovered <strong>5 of 8</strong> books the matcher had been wrongly reporting as "no product found." They were stocked all along — the search-result matching was just too strict in some cases and too loose in others. Each fix landed with a regression test so it stays fixed.
+</div>
+
+<!-- ───────────────── WRITES + LEDGERS ───────────────── -->
+<h2><span class="num">07</span>Writing carefully: dry-runs, caps, and ledgers</h2>
+<p>Adding to a wishlist is forgiving. Removing is not. So writes are wrapped in layers of caution:</p>
+<ul>
+  <li><strong>Dry-run by default.</strong> Every command previews what it <em>would</em> do and changes nothing unless explicitly told to write. The read-only diff needs no credentials at all.</li>
+  <li><strong>Per-run caps.</strong> Adds are capped (default 10/run) and removes capped lower (default 3/run). A bug can't empty a wishlist overnight; it can only nibble, visibly, and I'd see the report.</li>
+  <li><strong>Add-then-remove ordering.</strong> The add phase runs first so the remove phase's guards already cover everything add just wrote — the two steps never fight over the same book.</li>
+</ul>
+<p>The system's memory is three small JSON <strong>ledgers</strong>, each keyed by work key:</p>
+<div class="stack">
+  <div class="item"><b><code>added.json</code></b><br><span>Every book the tool added (or found already there). Stops work-key drift from re-adding a different edition every run, and protects those books from being removed.</span></div>
+  <div class="item"><b><code>removed.json</code></b><br><span>Every entry the tool deleted, for traceability and undo.</span></div>
+  <div class="item"><b><code>notfound.json</code></b><br><span>Books that resolve but have no stocked edition — so a book that can't be bought is reported <em>once</em>, not every single day. (§8)</span></div>
+</div>
+<p>Removes get two extra hard guards on top of the ledger: a book whose ISBN the tool added itself is never removed (work-key drift makes it look orphaned), and a downstream entry whose title strongly overlaps a Goodreads book that <em>failed to resolve</em> is kept — because the orphan is an artifact of the resolver, not a real deletion. Both guards fire on the same handful of false positives every run, so the report collapses them to a single count line instead of relisting them.</p>
+
+<!-- ───────────────── THE NOTIFICATION ARC ───────────────── -->
+<h2><span class="num">08</span>Teaching it to stop talking when there's nothing to say</h2>
+<p>Here's the arc that prompted writing this all down. A daily mirror that's working correctly does, most days, <strong>nothing</strong> — the lists are already in sync. But every morning it dutifully posted a report anyway, two messages per destination:</p>
+
+<div class="compare">
+  <div class="panel bad">
+    <h4>▸ BEFORE — four empty reports a day</h4>
+    <div class="discord">
+      <div class="msg">
+        <div class="avatar">📚</div>
+        <div class="body">
+          <span class="uname">ShelfSync</span><span class="bot">APP</span><span class="stamp">07:30</span>
+          <div class="mtitle">📚➕ Bookshop wishlist add</div>
+          <div class="mline"><span class="ok">✅ Added — 0</span></div>
+          <div class="mline none">  (none)</div>
+        </div>
+      </div>
+      <div class="msg">
+        <div class="avatar">📚</div>
+        <div class="body">
+          <span class="uname">ShelfSync</span><span class="bot">APP</span><span class="stamp">07:30</span>
+          <div class="mtitle">📚➖ Bookshop wishlist remove</div>
+          <div class="mline"><span class="gone">🗑️ Removed — 0</span></div>
+          <div class="mline none">  (none)</div>
+        </div>
+      </div>
+      <div class="repeat">… and the same two again at 07:50 for ThriftBooks. Every. Single. Day.</div>
+    </div>
+  </div>
+
+  <div class="panel good">
+    <h4>▸ AFTER — silence, unless there's news</h4>
+    <div class="discord">
+      <span class="silent">— a synced morning: nothing posted. The full report is written to disk for the record, but Discord stays quiet. —</span>
+      <div class="msg">
+        <div class="avatar">📚</div>
+        <div class="body">
+          <span class="uname">ShelfSync</span><span class="bot">APP</span><span class="stamp">on a day that mattered</span>
+          <div class="mtitle">📚➕ Bookshop wishlist add</div>
+          <div class="mline"><span class="ok">✅ Added — 2</span></div>
+          <div class="mline">  • Piranesi — Susanna Clarke</div>
+          <div class="mline">  • The Master and Margarita — Bulgakov</div>
+          <div class="mline" style="margin-top:.5rem"><span class="add">🆕 New — no product found — 1</span></div>
+          <div class="mline">  • A wanted book that isn't stocked yet</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<p>The fix has two parts. The first is a <strong>notify-on-change-only</strong> policy: a run posts to Discord only if it actually added or removed something, or hit an error. No-op runs still write their report to disk — the audit trail is untouched — they just don't ping me. Failure alerts always post; going quiet must never mean going dark on a broken run.</p>
+<p>The second part is subtler, and it's the detail I'm proudest of. Some books resolve cleanly but simply aren't stocked anywhere on the store. The diff re-offers them every single run, forever. Suppressing them entirely would hide a real signal ("a book you want is now unavailable"); reporting them daily is exactly the noise I was trying to kill.</p>
+<p>So the <code>notfound.json</code> ledger turns it into a true <strong>day-over-day diff</strong>: a newly-unavailable book is reported <em>once</em>, the morning it first appears. After that it's silent. And if it later comes back into stock and gets added — or I drop it from Goodreads — it falls out of the ledger, so it would alert again if it ever went unavailable in the future. Dry-runs preview this without persisting, so a manual test can't silently consume the one real alert the scheduled run owes me.</p>
+
+<div class="callout">
+  <span class="h">The principle</span>
+  A good automated system reports <em>changes</em>, not <em>state</em>. The moment it starts narrating its own uneventful heartbeat, you stop reading it — and then you miss the one message that mattered. Silence is a feature.
+</div>
+
+<!-- ───────────────── DEPLOY ───────────────── -->
+<h2><span class="num">09</span>Deployment: boring on purpose</h2>
+<p>The whole thing ships as one Docker image and runs from <code>systemd</code> timers — no orchestration, no always-on process, nothing to babysit. Each destination is a templated service instance with its own data volume, so their browser profiles, caches, and ledgers never mix. Two safety nets guarantee a scheduled run never fails silently:</p>
+<ul>
+  <li><strong>In-app alerts</strong> for failures the program can see — an expired login, a Cloudflare block, a scrape that broke because the site changed — posted to Discord with the traceback.</li>
+  <li><strong>A systemd <code>OnFailure</code> backstop</strong> for the failures the program <em>can't</em> report itself: the container won't start, gets OOM-killed, or hangs past its timeout. A tiny separate notifier catches those.</li>
+</ul>
+<p>Runs are also self-housekeeping: old per-run logs and exports are pruned automatically, while working state (the catalog cache, browser profiles, ledgers) is left alone.</p>
+
+<!-- ───────────────── STACK ───────────────── -->
+<h2><span class="num">10</span>The stack, deliberately small</h2>
+<div class="stack">
+  <div class="item"><b>Python 3.12</b><br><span>The whole service. ~2,300 lines across 16 modules, standard-library-first.</span></div>
+  <div class="item"><b>Hardened Playwright build</b><br><span>Headed Chromium that survives Cloudflare's bot detection, for the sites with no API.</span></div>
+  <div class="item"><b><code>httpx</code></b><br><span>Lightweight HTTP for Goodreads RSS, Open Library lookups, and Discord webhooks.</span></div>
+  <div class="item"><b>Open Library</b><br><span>The shared identity layer — works and editions — that makes cross-site matching possible.</span></div>
+  <div class="item"><b>Docker + systemd</b><br><span>One image, templated per-sink services, daily timers with catch-up. No daemon.</span></div>
+  <div class="item"><b>JSON ledgers</b><br><span>Three flat files are the entire persistence layer. No database; none needed.</span></div>
+</div>
+<p>Three runtime dependencies. The constraint was the point: a tool I run unattended every day should have as little surface area to rot as I can manage.</p>
+
+<!-- ───────────────── REFLECTION ───────────────── -->
+<h2><span class="num">11</span>What I'd take to the next thing</h2>
+<ul>
+  <li><strong>Pick the right key before writing a line of logic.</strong> Almost every early bug traced back to matching on ISBN. Choosing "work key" as the unit of identity dissolved more problems than any amount of clever matching code.</li>
+  <li><strong>Make the destructive direction timid.</strong> Dry-run defaults, asymmetric caps, ledger guards, add-before-remove ordering — the remove path has four independent reasons to refuse before it deletes anything. That paranoia is why I trust it to run unattended.</li>
+  <li><strong>Design the notifications as carefully as the logic.</strong> An alert you've learned to ignore is worse than no alert. "Report changes, not state" turned a stream of noise back into a signal I read.</li>
+  <li><strong>Encode every bug as a test.</strong> The matcher's guards are a museum of real mistakes it once made; each one is pinned by a regression test so it can't reappear.</li>
+</ul>
+
+<footer>
+  <div class="co">
+    <p style="margin:0 0 .5rem"><b>On the collaboration.</b> I built ShelfSync with <strong>Claude</strong> (Anthropic) as a coding coworker — pairing on the architecture, the matcher's edge cases, the deploy, and the notification redesign that this post centers on. There's no honest version of this where I'd have shipped it alone, and I'd rather say so than pretend otherwise.</p>
+  </div>
+  <p>Written up 2026 · by <a href="https://js-reid.com">js-reid</a> · ShelfSync is a private project; this page is the public account of it.</p>
+</footer>
+
+</div>
+</body>
+</html>

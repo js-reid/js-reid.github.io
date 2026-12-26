@@ -1,0 +1,17 @@
+body {
+    font-family: Verdana, Geneva, sans-serif;
+    font-size: 14px;
+}
+
+table {
+    font-size: inherit; /* pages have no doctype, so tables need this */
+    text-align: center;
+    border: 1px solid black;
+    border-collapse: collapse;
+}
+
+th,
+td {
+    border: 1px solid black;
+    padding: 4px 10px;
+}
